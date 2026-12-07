@@ -4,9 +4,9 @@ The model gets the fused numbers and every source's own numbers as a terse block
 writes three short paragraphs. Up to four overviews stream at once (Qwen4-35B-A3B on Splash
 serves four short requests concurrently); concurrent requests for the same overview wait on the
 first and read its cached copy. An overview is written once per edition (config.edition_start: each
-morning at 4) and kept for the day; it is written again only if the set of sources behind it or
-the configured model endpoint changes. The daily edition (daily.py) writes the home page's spots
-ahead of time. Public overviews (`--public`) are written from the open sources only and stored
+morning at 4) and kept for the day; it is written again only if the set of sources behind it,
+the configured model endpoint, or the reasoning level changes. The daily edition (daily.py) writes
+the home page's spots ahead of time. Public overviews (`--public`) are written from the open sources
 under their own names, so a private overview can never be served to the public.
 With no model reachable the page simply has no overview.
 """
@@ -67,17 +67,18 @@ def _cache_path(name: str):
     return config.cache_dir("ai") / f"{name}.json"
 
 
-def cached(name: str, system: str, shape: str = "", since: float = 0.0, url: str = "") -> dict | None:
+def cached(name: str, system: str, shape: str = "", since: float = 0.0, url: str = "",
+           reasoning: str = "") -> dict | None:
     """The stored overview, if it was written to the same instructions, from the same sources
-    (`shape`), in the current edition (`since`), by the same model endpoint (`url`, if set)."""
+    (`shape`), in the current edition (`since`), by the same model endpoint and reasoning effort."""
     try:
         entry = json.loads(_cache_path(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if entry.get("system") != _digest(system) or entry.get("shape", "") != shape:
         return None  # the instructions or the sources changed: write a new one
-    if url and entry.get("url") != url:
-        return None  # switched to a different model/port: write a new one
+    if url and (entry.get("url") != url or entry.get("reasoning_effort", "") != reasoning):
+        return None  # switched to a different model/port or reasoning level: write a new one
     if entry.get("generated", 0) < since:
         return None  # yesterday's
     return entry
@@ -91,21 +92,25 @@ def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = 
     """Yields the overview piece by piece, then stores it. Raises Unavailable before the first piece."""
     since = config.edition_start(cfg.daily_at)
     base = cfg.llm_url.rstrip("/")
-    hit = cached(name, system, shape, since, base)
+    reasoning = cfg.llm_reasoning_effort.strip()
+    hit = cached(name, system, shape, since, base, reasoning)
     if hit:
         yield hit["text"]
         return
     if not base:
         raise Unavailable("the AI overview is switched off (llm_url is empty)")
     model = _model_id(base)
-    body = json.dumps({
+    payload = {
         "model": model, "stream": True, "temperature": 0.3, "max_tokens": cfg.llm_max_tokens,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": block}],
-    }).encode()
+    }
+    if reasoning:
+        payload["reasoning_effort"] = reasoning
+    body = json.dumps(payload).encode()
     request = urllib.request.Request(f"{base}/v1/chat/completions", data=body, headers={
         "Content-Type": "application/json", "User-Agent": net.USER_AGENT})
     with _name_lock(name):
-        hit = cached(name, system, shape, since, base)  # someone else may have written it while we waited
+        hit = cached(name, system, shape, since, base, reasoning)  # someone else may have written it while we waited
         if hit:
             yield hit["text"]
             return
@@ -132,7 +137,7 @@ def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = 
         if written:
             config.write_private(_cache_path(name), json.dumps({
                 "system": _digest(system), "shape": shape, "text": written, "model": model,
-                "url": base, "generated": int(time.time()),
+                "url": base, "reasoning_effort": reasoning, "generated": int(time.time()),
                 "seconds": round(time.time() - started, 1)}))
 
 
@@ -156,13 +161,13 @@ def region_stream(overview: dict, cfg: config.Config):
 def spot_cached(data: dict, cfg: config.Config | None = None) -> dict | None:
     cfg = cfg or config.load()
     return cached(_name(data, data["spot"]["id"]), SPOT_SYSTEM, _shape(data),
-                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"))
+                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"), cfg.llm_reasoning_effort.strip())
 
 
 def region_cached(overview: dict, cfg: config.Config | None = None) -> dict | None:
     cfg = cfg or config.load()
     return cached(_name(overview, "_region"), REGION_SYSTEM, _shape(overview),
-                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"))
+                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"), cfg.llm_reasoning_effort.strip())
 
 
 def write(generator) -> str | None:

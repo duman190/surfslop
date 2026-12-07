@@ -444,7 +444,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"version": __version__, "generated": data["generated"], "spots": len(spots.SPOTS),
                     "sources": [{"id": s["id"], "label": s["label"], "ok": s["ok"], "through": s["through"]} for s in data["sources"]]}
         return {"version": __version__, "sources": data["sources"], "off": data["off"],
-                "ai": {"url": cfg.llm_url or None}, "spots": len(spots.SPOTS), "generated": data["generated"],
+                "ai": {"url": cfg.llm_url or None, "reasoning_effort": cfg.llm_reasoning_effort or None},
+                "spots": len(spots.SPOTS), "generated": data["generated"],
                 "edition": {"at": cfg.daily_at, "built": int(daily.built()) or None},
                 "surfline": {"waiting": surfline.pending(), "paused": net.blocked(surfline.HOST)}}
 

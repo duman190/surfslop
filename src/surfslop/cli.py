@@ -68,7 +68,8 @@ def cmd_status(_args) -> int:
         print(f"  over Tailscale: http://{tail}:{cfg.port}" if tail else "  Tailscale isn't running")
     print("Who may call: " + (", ".join(cfg.peers) + " and this Mac" if cfg.peers else
                               "any device on your tailnet or local network" if cfg.listen != "local" else "this Mac only"))
-    print(f"Local AI: {cfg.llm_url or 'off'}")
+    print(f"Local AI: {cfg.llm_url or 'off'}"
+          + (f" (reasoning: {cfg.llm_reasoning_effort})" if cfg.llm_url and cfg.llm_reasoning_effort else ""))
     from . import daily
     last = daily.built()
     print(f"Daily edition: at {cfg.daily_at} Pacific; last built "

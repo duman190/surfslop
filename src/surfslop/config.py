@@ -65,8 +65,10 @@ class Config:
     disabled: list = field(default_factory=lambda: ["surfline"])
     # The local model: the address of an OpenAI-compatible server on your network, for example an
     # inference-switchboard port ("http://<its-tailscale-ip>:8001"). Empty = no written overviews.
+    # llm_max_tokens includes reasoning tokens, so keep plenty of headroom when reasoning is on.
     llm_url: str = ""
-    llm_max_tokens: int = 420
+    llm_max_tokens: int = 4096
+    llm_reasoning_effort: str = "xhigh"
     refresh_minutes: int = 45
     # The daily edition (daily.py): every morning at this time, Pacific, the home page's spots are read
     # (Surfline included), fused, and their overviews written, so the day starts from a full cache.
@@ -94,6 +96,8 @@ def load() -> Config:
                 setattr(cfg, key, value)
     if os.environ.get("SURFSLOP_LLM_URL") is not None:
         cfg.llm_url = os.environ["SURFSLOP_LLM_URL"]
+    if os.environ.get("SURFSLOP_LLM_REASONING_EFFORT") is not None:
+        cfg.llm_reasoning_effort = os.environ["SURFSLOP_LLM_REASONING_EFFORT"]
     return cfg
 
 

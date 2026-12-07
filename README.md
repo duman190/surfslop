@@ -118,8 +118,10 @@ of the next swell, the biggest one and the weather. The model is told to combine
 the numbers in its own words and to say where they disagree; the sources' text itself is
 not shown on the page or sent to agents, apart from Surfline's one-line headline. An
 overview is written once per spot per day and kept until the next edition (below); it is
-written again only if the set of sources behind it or the model endpoint changes. It streams as it
-is written, up to four at a time. Nothing leaves the
+written again only if the set of sources behind it, the model endpoint, or the reasoning level
+changes. It streams as it is written, up to four at a time, with `llm_reasoning_effort` defaulting
+to `xhigh` (set `llm_reasoning_effort` or `SURFSLOP_LLM_REASONING_EFFORT` to change it, or `""` to
+omit it). Nothing leaves the
 tailnet. Set `llm_url` in `config.json` (or `SURFSLOP_LLM_URL`) to the model's address, for
 example `http://<its-tailscale-ip>:8001`; left empty, or with that machine asleep, the
 pages simply have no overview.

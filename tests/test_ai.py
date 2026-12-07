@@ -65,7 +65,7 @@ def test_switching_llm_url_rewrites_cached_overview(monkeypatch):
 
     # Switching to port 8001 invalidates the cached 8000 overview and rewrites with Qwen4-35B-A3B.
     cfg_8001 = config.Config(llm_url="http://mini:8001")
-    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8001") is None
+    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8001", "xhigh") is None
     second = "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_8001, "nws|0"))
     assert second == "**Bottom line:** from mlx-community/Qwen4-35B-A3B-4bit."
     assert calls == [
@@ -74,10 +74,41 @@ def test_switching_llm_url_rewrites_cached_overview(monkeypatch):
     ]
     saved = json.loads(ai._cache_path("steamer-lane").read_text(encoding="utf-8"))
     assert saved["model"] == "mlx-community/Qwen4-35B-A3B-4bit" and saved["url"] == "http://mini:8001"
+    assert saved["reasoning_effort"] == "xhigh"
     # Turning AI off still serves today's already-written overview; uncached spots report Unavailable.
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", config.Config(llm_url=""), "nws|0")) == second
     with pytest.raises(ai.Unavailable):
         list(ai.stream("ocean-beach", ai.SPOT_SYSTEM, "data", config.Config(llm_url=""), "nws|0"))
+
+
+def test_reasoning_effort_sent_in_payload_and_invalidates_cache(monkeypatch):
+    seen = []
+
+    def fake_urlopen(req, timeout=None):
+        if req.full_url.endswith("/v1/models"):
+            return io.BytesIO(json.dumps({"data": [{"id": "mlx-community/Qwen4-35B-A3B-4bit"}]}).encode())
+        payload = json.loads(req.data.decode())
+        seen.append((payload.get("reasoning_effort"), payload["max_tokens"]))
+        lines = [
+            f"data: {json.dumps({'choices': [{'delta': {'reasoning_content': 'thinking...'}}]})}\n".encode(),
+            *_sse(f"effort={payload.get('reasoning_effort')}"),
+        ]
+        return _FakeResponse(lines)
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", fake_urlopen)
+    cfg = config.load()
+    assert cfg.llm_reasoning_effort == "xhigh" and cfg.llm_max_tokens == 4096
+    cfg.llm_url = "http://mini:8001"
+    assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg, "nws|0")) == "effort=xhigh"
+    # Changing reasoning effort invalidates the cache and sends the new value (or omits when empty).
+    cfg_low = config.Config(llm_url="http://mini:8001", llm_reasoning_effort="low")
+    assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_low, "nws|0")) == "effort=low"
+    cfg_empty = config.Config(llm_url="http://mini:8001", llm_reasoning_effort="")
+    assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_empty, "nws|0")) == "effort=None"
+    assert seen == [("xhigh", 4096), ("low", 4096), (None, 4096)]
+
+    monkeypatch.setenv("SURFSLOP_LLM_REASONING_EFFORT", "medium")
+    assert config.load().llm_reasoning_effort == "medium"
 
 
 def test_different_spots_stream_concurrently_and_same_spot_deduplicates(monkeypatch):
