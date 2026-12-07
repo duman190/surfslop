@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from surfslop import fusion, net
+from surfslop import ai, fusion, net
 from surfslop.sources import result, surfline
 
 REAL_DOWNLOAD = net._download  # for the few tests that exercise it against a fake urlopen
@@ -18,6 +18,7 @@ def offline(tmp_path, monkeypatch):
 
     monkeypatch.setattr(net, "_download", refuse)
     fusion._cache.clear()
+    ai._model.clear()
     surfline._queue.clear(), surfline._forced.clear(), surfline._busy.clear()
 
 

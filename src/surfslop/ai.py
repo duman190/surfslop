@@ -1,11 +1,13 @@
 """The written overview, by a local model (inference-switchboard, OpenAI-compatible chat API).
 
 The model gets the fused numbers and every source's own numbers as a terse block (text.py) and
-writes three short paragraphs. One request at a time: the 27B serves one. An overview is written
-once per edition (config.edition_start: each morning at 4) and kept for the day; it is written
-again only if the set of sources behind it changes. The daily edition (daily.py) writes the home
-page's spots ahead of time. Public overviews (`--public`) are written from the open sources only
-and stored under their own names, so a private overview can never be served to the public.
+writes three short paragraphs. Up to four overviews stream at once (Qwen4-35B-A3B on Splash
+serves four short requests concurrently); concurrent requests for the same overview wait on the
+first and read its cached copy. An overview is written once per edition (config.edition_start: each
+morning at 4) and kept for the day; it is written again only if the set of sources behind it or
+the configured model endpoint changes. The daily edition (daily.py) writes the home page's spots
+ahead of time. Public overviews (`--public`) are written from the open sources only and stored
+under their own names, so a private overview can never be served to the public.
 With no model reachable the page simply has no overview.
 """
 
@@ -34,8 +36,16 @@ Write exactly two short paragraphs, each starting with its bold label:
 **Skip:** spots or days that are too big, blown out or uncertain.
 Rules: use only the data given; feet for wave size; waves over 4 ft are not for beginners and over 10 ft are for experts only, whatever the spot; no preamble, no lists, no closing line; under 110 words in total."""
 
-_lock = threading.Lock()  # one generation at a time
+MAX_CONCURRENT = 4  # Qwen4-35B-A3B on Splash serves up to 4 short requests at once
+_slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+_locks: dict = {}
+_guard = threading.Lock()
 _model: dict = {}
+
+
+def _name_lock(name: str) -> threading.Lock:
+    with _guard:
+        return _locks.setdefault(name, threading.Lock())
 
 
 class Unavailable(Exception):
@@ -57,15 +67,17 @@ def _cache_path(name: str):
     return config.cache_dir("ai") / f"{name}.json"
 
 
-def cached(name: str, system: str, shape: str = "", since: float = 0.0) -> dict | None:
+def cached(name: str, system: str, shape: str = "", since: float = 0.0, url: str = "") -> dict | None:
     """The stored overview, if it was written to the same instructions, from the same sources
-    (`shape`), in the current edition (`since`)."""
+    (`shape`), in the current edition (`since`), by the same model endpoint (`url`, if set)."""
     try:
         entry = json.loads(_cache_path(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if entry.get("system") != _digest(system) or entry.get("shape", "") != shape:
         return None  # the instructions or the sources changed: write a new one
+    if url and entry.get("url") != url:
+        return None  # switched to a different model/port: write a new one
     if entry.get("generated", 0) < since:
         return None  # yesterday's
     return entry
@@ -78,47 +90,49 @@ def _digest(words: str) -> str:
 def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = ""):
     """Yields the overview piece by piece, then stores it. Raises Unavailable before the first piece."""
     since = config.edition_start(cfg.daily_at)
-    hit = cached(name, system, shape, since)
+    base = cfg.llm_url.rstrip("/")
+    hit = cached(name, system, shape, since, base)
     if hit:
         yield hit["text"]
         return
-    if not cfg.llm_url:
+    if not base:
         raise Unavailable("the AI overview is switched off (llm_url is empty)")
-    base = cfg.llm_url.rstrip("/")
+    model = _model_id(base)
     body = json.dumps({
-        "model": _model_id(base), "stream": True, "temperature": 0.3, "max_tokens": cfg.llm_max_tokens,
+        "model": model, "stream": True, "temperature": 0.3, "max_tokens": cfg.llm_max_tokens,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": block}],
     }).encode()
     request = urllib.request.Request(f"{base}/v1/chat/completions", data=body, headers={
         "Content-Type": "application/json", "User-Agent": net.USER_AGENT})
-    with _lock:
-        hit = cached(name, system, shape, since)  # someone else may have written it while we waited
+    with _name_lock(name):
+        hit = cached(name, system, shape, since, base)  # someone else may have written it while we waited
         if hit:
             yield hit["text"]
             return
         started, parts = time.time(), []
-        try:
-            response = urllib.request.urlopen(request, timeout=180)
-        except (urllib.error.URLError, OSError) as e:
-            _model.pop(base, None)
-            raise Unavailable(f"the local model didn't answer ({getattr(e, 'reason', e)})") from e
-        with response:
-            for raw in response:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line.startswith("data:") or line == "data: [DONE]":
-                    continue
-                try:
-                    delta = json.loads(line[5:])["choices"][0].get("delta", {}).get("content")
-                except (ValueError, KeyError, IndexError):
-                    continue
-                if delta:
-                    parts.append(delta)
-                    yield delta
+        with _slots:
+            try:
+                response = urllib.request.urlopen(request, timeout=180)
+            except (urllib.error.URLError, OSError) as e:
+                _model.pop(base, None)
+                raise Unavailable(f"the local model didn't answer ({getattr(e, 'reason', e)})") from e
+            with response:
+                for raw in response:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:") or line == "data: [DONE]":
+                        continue
+                    try:
+                        delta = json.loads(line[5:])["choices"][0].get("delta", {}).get("content")
+                    except (ValueError, KeyError, IndexError):
+                        continue
+                    if delta:
+                        parts.append(delta)
+                        yield delta
         written = "".join(parts).strip()
         if written:
             config.write_private(_cache_path(name), json.dumps({
-                "system": _digest(system), "shape": shape, "text": written, "model": _model.get(base),
-                "generated": int(time.time()),
+                "system": _digest(system), "shape": shape, "text": written, "model": model,
+                "url": base, "generated": int(time.time()),
                 "seconds": round(time.time() - started, 1)}))
 
 
@@ -140,13 +154,15 @@ def region_stream(overview: dict, cfg: config.Config):
 
 
 def spot_cached(data: dict, cfg: config.Config | None = None) -> dict | None:
-    since = config.edition_start((cfg or config.load()).daily_at)
-    return cached(_name(data, data["spot"]["id"]), SPOT_SYSTEM, _shape(data), since)
+    cfg = cfg or config.load()
+    return cached(_name(data, data["spot"]["id"]), SPOT_SYSTEM, _shape(data),
+                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"))
 
 
 def region_cached(overview: dict, cfg: config.Config | None = None) -> dict | None:
-    since = config.edition_start((cfg or config.load()).daily_at)
-    return cached(_name(overview, "_region"), REGION_SYSTEM, _shape(overview), since)
+    cfg = cfg or config.load()
+    return cached(_name(overview, "_region"), REGION_SYSTEM, _shape(overview),
+                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"))
 
 
 def write(generator) -> str | None:

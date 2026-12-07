@@ -109,7 +109,7 @@ screen.
 ### Written overview (local AI)
 
 The spot page's *Overview* and the home page's *Where to go* are written by a local model
-(here the Qwen 27B behind an
+(here Qwen4-35B-A3B behind an
 [inference-switchboard](https://github.com/duman190/inference-switchboard); any
 OpenAI-compatible server works) from a terse block of the fused numbers and every source's
 own numbers (`text.py`, `ai.py`). For a spot it also reads what the sources wrote: Surfline's
@@ -118,10 +118,10 @@ of the next swell, the biggest one and the weather. The model is told to combine
 the numbers in its own words and to say where they disagree; the sources' text itself is
 not shown on the page or sent to agents, apart from Surfline's one-line headline. An
 overview is written once per spot per day and kept until the next edition (below); it is
-written again only if the set of sources behind it changes. It streams as it is written,
-and one is written at a time. Nothing leaves the
+written again only if the set of sources behind it or the model endpoint changes. It streams as it
+is written, up to four at a time. Nothing leaves the
 tailnet. Set `llm_url` in `config.json` (or `SURFSLOP_LLM_URL`) to the model's address, for
-example `http://<its-tailscale-ip>:8000`; left empty, or with that machine asleep, the
+example `http://<its-tailscale-ip>:8001`; left empty, or with that machine asleep, the
 pages simply have no overview.
 
 The model only summarises: every number in the tables comes from the arithmetic above.
