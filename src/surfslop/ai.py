@@ -1,7 +1,7 @@
 """The written overview, by a local model (inference-switchboard, OpenAI-compatible chat API).
 
 The model gets the fused numbers and every source's own numbers as a terse block (text.py) and
-writes three short paragraphs. Up to four overviews stream at once (Qwen4-35B-A3B on Splash
+writes three short paragraphs. Up to four overviews stream at once (Muse Glimmer 1.5 on Splash
 serves four short requests concurrently); concurrent requests for the same overview wait on the
 first and read its cached copy. An overview is written once per edition (config.edition_start: each
 morning at 4) and kept for the day; it is written again only if the set of sources behind it,
@@ -36,7 +36,7 @@ Write exactly two short paragraphs, each starting with its bold label:
 **Skip:** spots or days that are too big, blown out or uncertain.
 Rules: use only the data given; feet for wave size; waves over 4 ft are not for beginners and over 10 ft are for experts only, whatever the spot; no preamble, no lists, no closing line; under 110 words in total."""
 
-MAX_CONCURRENT = 4  # Qwen4-35B-A3B on Splash serves up to 4 short requests at once
+MAX_CONCURRENT = 4  # Muse Glimmer 1.5 on Splash serves up to 4 short requests at once
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 _locks: dict = {}
 _guard = threading.Lock()

@@ -109,7 +109,7 @@ screen.
 ### Written overview (local AI)
 
 The spot page's *Overview* and the home page's *Where to go* are written by a local model
-(here Qwen4-35B-A3B behind an
+(here Muse Glimmer 1.5 behind an
 [inference-switchboard](https://github.com/duman190/inference-switchboard); any
 OpenAI-compatible server works) from a terse block of the fused numbers and every source's
 own numbers (`text.py`, `ai.py`). For a spot it also reads what the sources wrote: Surfline's
@@ -123,7 +123,7 @@ changes. It streams as it is written, up to four at a time, with `llm_reasoning_
 to `xhigh` (set `llm_reasoning_effort` or `SURFSLOP_LLM_REASONING_EFFORT` to change it, or `""` to
 omit it). Nothing leaves the
 tailnet. Set `llm_url` in `config.json` (or `SURFSLOP_LLM_URL`) to the model's address, for
-example `http://<its-tailscale-ip>:8001`; left empty, or with that machine asleep, the
+example `http://<its-tailscale-ip>:8000`; left empty, or with that machine asleep, the
 pages simply have no overview.
 
 The model only summarises: every number in the tables comes from the arithmetic above.

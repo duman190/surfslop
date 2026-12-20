@@ -64,7 +64,7 @@ class Config:
     # Sources that are switched off. Surfline starts off: see README, "Surfline".
     disabled: list = field(default_factory=lambda: ["surfline"])
     # The local model: the address of an OpenAI-compatible server on your network, for example an
-    # inference-switchboard port ("http://<its-tailscale-ip>:8001"). Empty = no written overviews.
+    # inference-switchboard port ("http://<its-tailscale-ip>:8000"). Empty = no written overviews.
     # llm_max_tokens includes reasoning tokens, so keep plenty of headroom when reasoning is on.
     llm_url: str = ""
     llm_max_tokens: int = 4096

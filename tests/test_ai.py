@@ -38,7 +38,7 @@ def _sse(*chunks: str) -> list[bytes]:
 
 def test_switching_llm_url_rewrites_cached_overview(monkeypatch):
     models = {
-        "http://mini:8000": "mlx-community/Qwen3.8-27B-4bit",
+        "http://mini:8000": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
         "http://mini:8001": "mlx-community/Qwen4-35B-A3B-4bit",
     }
     calls = []
@@ -55,25 +55,25 @@ def test_switching_llm_url_rewrites_cached_overview(monkeypatch):
         raise AssertionError(f"unexpected url {url}")
 
     monkeypatch.setattr(ai.urllib.request, "urlopen", fake_urlopen)
-    cfg = config.Config(llm_url="http://mini:8000")
+    cfg = config.Config(llm_url="http://mini:8001")
     first = "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg, "nws|0"))
-    assert first == "**Bottom line:** from mlx-community/Qwen3.8-27B-4bit."
+    assert first == "**Bottom line:** from mlx-community/Qwen4-35B-A3B-4bit."
     # Same port (even with trailing slash): served from cache without another model call.
-    cfg_slash = config.Config(llm_url="http://mini:8000/")
+    cfg_slash = config.Config(llm_url="http://mini:8001/")
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_slash, "nws|0")) == first
     assert len(calls) == 1
 
-    # Switching to port 8001 invalidates the cached 8000 overview and rewrites with Qwen4-35B-A3B.
-    cfg_8001 = config.Config(llm_url="http://mini:8001")
-    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8001", "xhigh") is None
-    second = "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_8001, "nws|0"))
-    assert second == "**Bottom line:** from mlx-community/Qwen4-35B-A3B-4bit."
+    # Switching to port 8000 invalidates the cached 8001 overview and rewrites with Muse Glimmer 1.5.
+    cfg_8000 = config.Config(llm_url="http://mini:8000")
+    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8000", "xhigh") is None
+    second = "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_8000, "nws|0"))
+    assert second == "**Bottom line:** from meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K."
     assert calls == [
-        ("http://mini:8000", "mlx-community/Qwen3.8-27B-4bit"),
         ("http://mini:8001", "mlx-community/Qwen4-35B-A3B-4bit"),
+        ("http://mini:8000", "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"),
     ]
     saved = json.loads(ai._cache_path("steamer-lane").read_text(encoding="utf-8"))
-    assert saved["model"] == "mlx-community/Qwen4-35B-A3B-4bit" and saved["url"] == "http://mini:8001"
+    assert saved["model"] == "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K" and saved["url"] == "http://mini:8000"
     assert saved["reasoning_effort"] == "xhigh"
     # Turning AI off still serves today's already-written overview; uncached spots report Unavailable.
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", config.Config(llm_url=""), "nws|0")) == second
@@ -86,7 +86,7 @@ def test_reasoning_effort_sent_in_payload_and_invalidates_cache(monkeypatch):
 
     def fake_urlopen(req, timeout=None):
         if req.full_url.endswith("/v1/models"):
-            return io.BytesIO(json.dumps({"data": [{"id": "mlx-community/Qwen4-35B-A3B-4bit"}]}).encode())
+            return io.BytesIO(json.dumps({"data": [{"id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"}]}).encode())
         payload = json.loads(req.data.decode())
         seen.append((payload.get("reasoning_effort"), payload["max_tokens"]))
         lines = [
@@ -98,12 +98,12 @@ def test_reasoning_effort_sent_in_payload_and_invalidates_cache(monkeypatch):
     monkeypatch.setattr(ai.urllib.request, "urlopen", fake_urlopen)
     cfg = config.load()
     assert cfg.llm_reasoning_effort == "xhigh" and cfg.llm_max_tokens == 4096
-    cfg.llm_url = "http://mini:8001"
+    cfg.llm_url = "http://mini:8000"
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg, "nws|0")) == "effort=xhigh"
     # Changing reasoning effort invalidates the cache and sends the new value (or omits when empty).
-    cfg_low = config.Config(llm_url="http://mini:8001", llm_reasoning_effort="low")
+    cfg_low = config.Config(llm_url="http://mini:8000", llm_reasoning_effort="low")
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_low, "nws|0")) == "effort=low"
-    cfg_empty = config.Config(llm_url="http://mini:8001", llm_reasoning_effort="")
+    cfg_empty = config.Config(llm_url="http://mini:8000", llm_reasoning_effort="")
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_empty, "nws|0")) == "effort=None"
     assert seen == [("xhigh", 4096), ("low", 4096), (None, 4096)]
 
@@ -119,7 +119,7 @@ def test_different_spots_stream_concurrently_and_same_spot_deduplicates(monkeypa
 
     def fake_urlopen(req, timeout=None):
         if req.full_url.endswith("/v1/models"):
-            return io.BytesIO(json.dumps({"data": [{"id": "mlx-community/Qwen4-35B-A3B-4bit"}]}).encode())
+            return io.BytesIO(json.dumps({"data": [{"id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"}]}).encode())
         payload = json.loads(req.data.decode())
         spot_name = payload["messages"][1]["content"]
 
@@ -139,7 +139,7 @@ def test_different_spots_stream_concurrently_and_same_spot_deduplicates(monkeypa
         return _FakeResponse(_sse(f"overview for {spot_name}"), on_enter=on_enter, on_exit=on_exit)
 
     monkeypatch.setattr(ai.urllib.request, "urlopen", fake_urlopen)
-    cfg = config.Config(llm_url="http://mini:8001")
+    cfg = config.Config(llm_url="http://mini:8000")
     results = {}
 
     def run(key: str, spot: str):
