@@ -52,6 +52,7 @@ API key or token is needed for anything.
 | NOAA NDBC buoys | What the ocean is doing now: 46042, 46236, 46012, 46026, 46237 | 20 min | shown, not fused |
 | NOAA CO-OPS | Tide predictions: Santa Cruz, Pillar Point, Ocean Beach | 12 h | |
 | USGS National Map | Aerial imagery of each spot (public domain), fetched once | | |
+| Coastal webcams (`cams.py`) | Public USGS CoastCam snapshots, community YouTube streams, and (with optional `webcoos_token` / `SURFSLOP_WEBCOOS_TOKEN`) native WebCOOS HLS streams + 1-min stills | 2–3 min | |
 
 Every request says `User-Agent: surfslop/…`; nothing pretends to be a browser. Responses
 are cached on disk, one request at a time per host, and a host that answers 401/403/429 is

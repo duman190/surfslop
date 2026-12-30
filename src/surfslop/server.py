@@ -51,8 +51,8 @@ from .sources import surfline
 
 log = logging.getLogger("surfslop")
 STATIC = Path(__file__).parent / "static"
-PAGE_FILES = {"index.html", "app.js", "app.css", "icon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png",
-              "manifest.webmanifest"}
+PAGE_FILES = {"index.html", "app.js", "app.css", "hls.light.min.js", "icon.svg", "apple-touch-icon.png",
+              "icon-192.png", "icon-512.png", "manifest.webmanifest"}
 # Where phones and browsers look for an icon without being told.
 ROOT_ICONS = {"/apple-touch-icon.png": "apple-touch-icon.png", "/apple-touch-icon-precomposed.png": "apple-touch-icon.png",
               "/favicon.ico": "icon-192.png"}
@@ -62,7 +62,9 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-                               "connect-src 'self'; frame-src " + " ".join(cams.FRAME_ORIGINS) + "; "
+                               "connect-src 'self' " + " ".join(cams.HLS_ORIGINS) + "; "
+                               "media-src 'self' blob: " + " ".join(cams.HLS_ORIGINS) + "; "
+                               "frame-src " + " ".join(cams.FRAME_ORIGINS) + "; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 }
 MAX_IN_FLIGHT = 64  # requests being answered at once; past that, 503
@@ -392,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
             written = ai.write(ai.spot_stream(data, cfg)) if want_ai else stored.get("text")
             if md:
                 return self.markdown(text.forecast_md(data, written))
-            out = {**data, "cams": cams.for_spot(spot), "overview": written,
+            out = {**data, "cams": cams.for_spot(spot, cfg), "overview": written,
                    "overview_written": stored.get("generated") if written else None}
             out.pop("writeups", None)  # the sources' own words stay on the Mac; the overview is ours
             if q.get("hours", ["1"])[0] == "0":
@@ -421,16 +423,16 @@ class Handler(BaseHTTPRequestHandler):
             self.kind = "image"
             refresh = q.get("refresh", ["0"])[0] == "1" and not public
             if refresh:
-                body, fetched = cams.snapshot(cam_id, refresh=True)
+                body, fetched = cams.snapshot(cam_id, cfg, refresh=True)
             else:
-                body, fetched = portal.remember(("cam", cam_id), 60, lambda: cams.snapshot(cam_id))
+                body, fetched = portal.remember(("cam", cam_id), 60, lambda: cams.snapshot(cam_id, cfg))
             return self.reply(200, body, "image/jpeg", cache="no-store" if refresh else "max-age=180",
                               extra={"X-Cam-Fetched": str(int(fetched))})
         if len(parts) == 4 and parts[:2] == ["v1", "cam"] and parts[3] == "stream":
             cam_id = parts[2]
             if cam_id not in cams.CAMERAS:
                 return self.error(404, "unknown_cam", "no such webcam")
-            return self.json(cams.stream_info(cam_id))
+            return self.json(cams.stream_info(cam_id, cfg))
         return self.error(404, "not_found", "no such page; see /llms.txt")
 
     def overview_stream(self, stored: dict | None, make) -> None:
@@ -460,7 +462,8 @@ class Handler(BaseHTTPRequestHandler):
         kind = "application/manifest+json" if name.endswith(".webmanifest") else mimetypes.guess_type(name)[0] or "application/octet-stream"
         if kind.startswith("text/") or kind.endswith(("javascript", "json")):
             kind += "; charset=utf-8"
-        self.reply(200, (STATIC / name).read_bytes(), kind, cache="max-age=86400" if kind.startswith("image/png") else "no-cache")
+        cache = "max-age=86400" if (kind.startswith("image/png") or name == "hls.light.min.js") else "no-cache"
+        self.reply(200, (STATIC / name).read_bytes(), kind, cache=cache)
 
     def status_data(self, cfg: config.Config) -> dict:
         data = fusion.forecast(spots.FEATURED[0], cfg, public=self.portal.public)

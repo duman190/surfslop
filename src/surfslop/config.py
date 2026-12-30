@@ -74,6 +74,9 @@ class Config:
     # The daily edition (daily.py): every morning at this time, Pacific, the home page's spots are read
     # (Surfline included), fused, and their overviews written, so the day starts from a full cache.
     daily_at: str = "04:00"
+    # Optional free WebCOOS API token (app.webcoos.org) for live Santa Cruz / Capitola HLS streams
+    # and 1-minute stills. Kept private in 0600 config.json; never exposed to visitors.
+    webcoos_token: str = ""
     # --public (PUBLIC.md): the portal for the tunnel, the stats page for the tailnet, and the host
     # names visitors may use (your domain). Without a name only localhost is answered.
     public_port: int = 7874
@@ -101,6 +104,8 @@ def load() -> Config:
         cfg.llm_reasoning_effort = os.environ["SURFSLOP_LLM_REASONING_EFFORT"]
     if os.environ.get("SURFSLOP_LLM_DAILY_REASONING_EFFORT") is not None:
         cfg.llm_daily_reasoning_effort = os.environ["SURFSLOP_LLM_DAILY_REASONING_EFFORT"]
+    if os.environ.get("SURFSLOP_WEBCOOS_TOKEN") is not None:
+        cfg.webcoos_token = os.environ["SURFSLOP_WEBCOOS_TOKEN"]
     return cfg
 
 

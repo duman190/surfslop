@@ -1,10 +1,10 @@
-"""Free, public coastal webcams: live JPEG snapshots and embeddable live streams.
+"""Free, public coastal webcams: live JPEG snapshots and integrated live streams.
 
 Every camera here is a free public feed (USGS public-domain CoastCams, NOAA/IOOS WebCOOS,
 San Mateo County Harbor District, and public community YouTube streams — never Surfline's
 paywalled cams). Snapshots are fetched server-side, validated through Pillow (JPEG/PNG only),
 and cached briefly on disk so the web page never loads third-party images on page load. Live
-video iframes are only mounted when a user clicks Play.
+streams (YouTube embeds or native WebCOOS HLS video) are only mounted when a user clicks Play.
 """
 
 from __future__ import annotations
@@ -12,23 +12,37 @@ from __future__ import annotations
 import io
 import json
 import re
+import threading
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from PIL import Image
 
-from . import net
+from . import config, net
 from .spots import Spot
 
-SNAPSHOT_TTL = 180   # seconds to cache a fetched JPEG snapshot
-EVENT_TTL = 60       # seconds to cache dynamic live-stream lookup (e.g. Ocean Beach YouTube id)
+SNAPSHOT_TTL = 180       # seconds to cache a fetched JPEG snapshot
+EVENT_TTL = 60           # seconds to cache dynamic YouTube live-stream lookup
+WEBCOOS_HLS_TTL = 6 * 3600
+WEBCOOS_STILL_TTL = 120
 MAX_WIDTH = 1280
 _YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_WEBCOOS_API = "https://app.webcoos.org/webcoos/api/v1"
 
-# Exact origins permitted in Content-Security-Policy frame-src for integrated live streams.
+# Exact origins permitted in Content-Security-Policy for integrated live streams.
 FRAME_ORIGINS = (
     "https://www.youtube-nocookie.com",
     "https://oceanbeachsurfcam.com",
 )
+HLS_ORIGINS = (
+    "https://*.srv.axds.co",
+)
+
+_webcoos_cache: dict[str, tuple[float, str]] = {}
+_webcoos_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -40,8 +54,10 @@ class Camera:
     snapshot: str | None = None
     embed: str | None = None
     stream_label: str = ""
-    stream_page: str | None = None  # external live video page when third-party blocks iframe embedding
-    dynamic: str | None = None      # optional resolver name for rotating stream ids
+    stream_page: str | None = None      # external live video page when no embedded/HLS stream is available
+    dynamic: str | None = None          # optional stream resolver ("ocean-beach")
+    webcoos_hls: str | None = None      # WebCOOS asset slug for live HLS stream (requires webcoos_token)
+    webcoos_still: str | None = None    # WebCOOS asset slug for 1-minute still JPEG (requires webcoos_token)
 
 
 CAMERAS = {c.id: c for c in (
@@ -51,17 +67,17 @@ CAMERAS = {c.id: c for c in (
         credit="USGS CoastCam",
         page="https://www.usgs.gov/centers/pacific-coastal-and-marine-science-center/science/santa-cruz-cowells-beach",
         snapshot="https://cmgp-coastcam.s3-us-west-2.amazonaws.com/cameras/dreaminn/latest/c2_snap.jpg",
-        stream_label="Santa Cruz Wharf live (WebCOOS)",
-        stream_page="https://webcoos.org/cameras/santacruzwharf",
     ),
     Camera(
         id="sc-wharf",
-        label="Santa Cruz Wharf & Main Beach",
-        credit="USGS CoastCam · WebCOOS",
-        page="https://www.usgs.gov/centers/pacific-coastal-and-marine-science-center/science/santa-cruz-cowells-beach",
+        label="Santa Cruz Wharf",
+        credit="WebCOOS · CeNCOOS",
+        page="https://webcoos.org/cameras/santacruzwharf",
         snapshot="https://cmgp-coastcam.s3-us-west-2.amazonaws.com/cameras/dreaminn/latest/c1_snap.jpg",
         stream_label="Santa Cruz Wharf live (WebCOOS)",
         stream_page="https://webcoos.org/cameras/santacruzwharf",
+        webcoos_hls="santacruzwharf",
+        webcoos_still="santacruzwharf",
     ),
     Camera(
         id="capitola-wharf",
@@ -70,6 +86,8 @@ CAMERAS = {c.id: c for c in (
         page="https://webcoos.org/cameras/capitola_wharf",
         stream_label="Capitola Wharf live (WebCOOS)",
         stream_page="https://webcoos.org/cameras/capitola_wharf",
+        webcoos_hls="capitola_wharf",
+        webcoos_still="capitola_wharf",
     ),
     Camera(
         id="surfers-beach",
@@ -186,34 +204,112 @@ SPOT_CAMS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 
-def for_spot(spot: Spot | str) -> list[dict]:
+def _webcoos_get(path: str, token: str) -> dict:
+    """Authenticated GET to the WebCOOS API. Raises net.FetchError on failure; never leaks token."""
+    req = urllib.request.Request(
+        f"{_WEBCOOS_API}/{path.lstrip('/')}",
+        headers={"Authorization": f"Token {token}", "User-Agent": net.USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            return json.load(r)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise net.FetchError("WebCOOS camera service didn't answer") from e
+
+
+def _resolve_webcoos_hls(slug: str, token: str) -> str | None:
+    if not token:
+        return None
+    key = f"hls:{slug}"
+    now = time.time()
+    with _webcoos_lock:
+        hit = _webcoos_cache.get(key)
+        if hit and now - hit[0] < WEBCOOS_HLS_TTL:
+            return hit[1]
+    data = _webcoos_get(f"assets/{slug}/", token)
+    hls = None
+    for feed in data.get("feeds") or []:
+        for prod in feed.get("products") or []:
+            for svc in prod.get("services") or []:
+                conns = ((svc.get("data") or {}).get("properties") or {}).get("connections") or []
+                for conn in conns:
+                    if conn.get("protocol") == "hls" and isinstance(conn.get("url"), str) and conn["url"].startswith("https://"):
+                        hls = conn["url"]
+                        break
+    if hls:
+        with _webcoos_lock:
+            _webcoos_cache[key] = (now, hls)
+    return hls
+
+
+def _resolve_webcoos_still(slug: str, token: str, refresh: bool = False) -> str | None:
+    if not token:
+        return None
+    key = f"still:{slug}"
+    now = time.time()
+    if not refresh:
+        with _webcoos_lock:
+            hit = _webcoos_cache.get(key)
+            if hit and now - hit[0] < WEBCOOS_STILL_TTL:
+                return hit[1]
+    best_ts, best_url = "", None
+    for window in (timedelta(minutes=30), timedelta(hours=18)):
+        since = (datetime.now(timezone.utc) - window).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = _webcoos_get(f"elements/?service={slug}-one-minute-stills-s3&starting_after={since}", token)
+        for item in data.get("results") or []:
+            el = item.get("data") or {}
+            url = (el.get("properties") or {}).get("url")
+            ts = ((el.get("extents") or {}).get("temporal") or {}).get("min") or item.get("created_at") or ""
+            if isinstance(url, str) and url.startswith("https://") and ts >= best_ts:
+                best_ts, best_url = ts, url
+        if best_url:
+            break
+    if best_url:
+        with _webcoos_lock:
+            _webcoos_cache[key] = (now, best_url)
+    return best_url
+
+
+def for_spot(spot: Spot | str, cfg: config.Config | None = None) -> list[dict]:
     """Camera metadata for a spot (zero network calls)."""
     spot_id = spot.id if isinstance(spot, Spot) else spot
+    has_webcoos = bool((cfg or config.load()).webcoos_token.strip())
     out = []
     for cam_id, note in SPOT_CAMS.get(spot_id, ()):
         cam = CAMERAS[cam_id]
+        has_snap = bool(cam.snapshot or (cam.webcoos_still and has_webcoos))
+        has_stream = bool(cam.embed or (cam.webcoos_hls and has_webcoos))
         out.append({
             "id": cam.id,
             "label": cam.label,
             "credit": cam.credit,
             "page": cam.page,
             "note": note,
-            "has_snapshot": bool(cam.snapshot),
-            "snapshot_url": f"/v1/cam/{cam.id}.jpg" if cam.snapshot else None,
-            "has_stream": bool(cam.embed),
-            "stream_url": f"/v1/cam/{cam.id}/stream" if cam.embed else None,
+            "has_snapshot": has_snap,
+            "snapshot_url": f"/v1/cam/{cam.id}.jpg" if has_snap else None,
+            "has_stream": has_stream,
+            "stream_url": f"/v1/cam/{cam.id}/stream" if has_stream else None,
             "stream_page": cam.stream_page,
             "stream_label": cam.stream_label or cam.label,
         })
     return out
 
 
-def snapshot(cam_id: str, refresh: bool = False) -> tuple[bytes, float]:
+def snapshot(cam_id: str, cfg: config.Config | None = None, refresh: bool = False) -> tuple[bytes, float]:
     """Fetch, validate with Pillow, and return (jpeg_bytes, fetched_epoch). Raises KeyError or net.FetchError."""
     cam = CAMERAS[cam_id]
-    if not cam.snapshot:
+    token = (cfg or config.load()).webcoos_token.strip()
+    url = None
+    if cam.webcoos_still and token:
+        try:
+            url = _resolve_webcoos_still(cam.webcoos_still, token, refresh=refresh)
+        except net.FetchError:
+            if not cam.snapshot:
+                raise
+    url = url or cam.snapshot
+    if not url:
         raise net.FetchError(f"{cam.label} has no static snapshot")
-    body, fetched = net.get(cam.snapshot, ttl=0 if refresh else SNAPSHOT_TTL)
+    body, fetched = net.get(url, ttl=0 if refresh else SNAPSHOT_TTL)
     try:
         img = Image.open(io.BytesIO(body), formats=("JPEG", "PNG")).convert("RGB")
     except Exception as e:
@@ -238,17 +334,28 @@ def _resolve_ocean_beach(fallback: str) -> str:
     return fallback
 
 
-def stream_info(cam_id: str) -> dict:
-    """Resolve the embeddable live stream URL for a known camera. Raises KeyError if unknown."""
+def stream_info(cam_id: str, cfg: config.Config | None = None) -> dict:
+    """Resolve the playable stream info for a known camera. Raises KeyError if unknown."""
     cam = CAMERAS[cam_id]
-    embed = cam.embed
-    if cam.dynamic == "ocean-beach" and embed:
-        embed = _resolve_ocean_beach(embed)
-    return {
+    token = (cfg or config.load()).webcoos_token.strip()
+    info = {
         "id": cam.id,
         "label": cam.label,
         "stream_label": cam.stream_label or cam.label,
         "credit": cam.credit,
-        "page": cam.page,
-        "embed_url": embed,
+        "page": cam.stream_page or cam.page,
+        "kind": None,
+        "embed_url": None,
+        "hls_url": None,
     }
+    if cam.webcoos_hls and token:
+        hls = _resolve_webcoos_hls(cam.webcoos_hls, token)
+        if hls:
+            info["kind"] = "hls"
+            info["hls_url"] = hls
+            return info
+    if cam.embed:
+        embed = _resolve_ocean_beach(cam.embed) if cam.dynamic == "ocean-beach" else cam.embed
+        info["kind"] = "iframe"
+        info["embed_url"] = embed
+    return info

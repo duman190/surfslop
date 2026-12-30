@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from conftest import ocean_source, spot_source
-from surfslop import cams, fusion, net, server, spots
+from surfslop import cams, config, fusion, net, server, spots
 
 
 def _jpeg_bytes(w: int = 320, h: int = 200) -> bytes:
@@ -69,6 +69,58 @@ def test_ocean_beach_stream_resolves_dynamic_video_id_and_falls_back(monkeypatch
     assert cams.stream_info("ocean-beach")["embed_url"] == "https://oceanbeachsurfcam.com/embed"
 
 
+def test_webcoos_hls_and_stills_require_token_and_resolve_cleanly(monkeypatch):
+    no_tok = config.Config()
+    assert not cams.for_spot("steamer-lane", no_tok)[0]["has_stream"]
+    assert not cams.for_spot("steamer-lane", no_tok)[1]["has_stream"]
+    assert not cams.for_spot("capitola", no_tok)[0]["has_snapshot"]
+    assert cams.stream_info("sc-wharf", no_tok)["kind"] is None
+
+    seen_auth = []
+
+    def fake_webcoos_get(path, token):
+        seen_auth.append((path, token))
+        if path.startswith("assets/"):
+            return {
+                "feeds": [{"products": [{"services": [{"data": {"properties": {"connections": [
+                    {"protocol": "dash", "url": "https://stage-ams.srv.axds.co/stream/manifest.mpd"},
+                    {"protocol": "hls", "url": "https://stage-ams.srv.axds.co/stream/adaptive/cencoos/santacruzwharf/hls.m3u8"},
+                ]}}}]}]}]
+            }
+        return {
+            "results": [
+                {"data": {"extents": {"temporal": {"min": "2026-12-30T16:00:00+00:00"}},
+                          "properties": {"url": "https://s3.us-west-2.amazonaws.com/webcoos/older.jpg"}}},
+                {"data": {"extents": {"temporal": {"min": "2026-12-30T17:25:00+00:00"}},
+                          "properties": {"url": "https://s3.us-west-2.amazonaws.com/webcoos/newest.jpg"}}},
+            ]
+        }
+
+    monkeypatch.setattr(cams, "_webcoos_get", fake_webcoos_get)
+    fetched_urls = []
+    jpeg = _jpeg_bytes(640, 360)
+    monkeypatch.setattr(net, "get", lambda url, ttl=0: fetched_urls.append(url) or (jpeg, 1798648000.0))
+
+    with_tok = config.Config(webcoos_token="secret-test-token")
+    # Cowells stays an honest USGS snapshot; Santa Cruz Wharf tab carries the matching WebCOOS still + HLS stream.
+    lane_cams = cams.for_spot("steamer-lane", with_tok)
+    assert lane_cams[0]["id"] == "usgs-cowells" and not lane_cams[0]["has_stream"]
+    assert lane_cams[1]["id"] == "sc-wharf" and lane_cams[1]["has_stream"] is True
+    assert cams.for_spot("capitola", with_tok)[0]["has_snapshot"] is True
+    info = cams.stream_info("sc-wharf", with_tok)
+    assert info["kind"] == "hls" and info["hls_url"].endswith("/santacruzwharf/hls.m3u8")
+    # Cached on second call (only one asset lookup).
+    assert cams.stream_info("sc-wharf", with_tok)["hls_url"] == info["hls_url"]
+    assert sum(1 for p, _ in seen_auth if p.startswith("assets/")) == 1
+
+    body, ts = cams.snapshot("sc-wharf", with_tok)
+    assert ts == 1798648000.0 and body[:2] == b"\xff\xd8"
+    assert fetched_urls == ["https://s3.us-west-2.amazonaws.com/webcoos/newest.jpg"]
+
+    monkeypatch.setenv("SURFSLOP_WEBCOOS_TOKEN", "env-token")
+    assert config.load().webcoos_token == "env-token"
+
+
 def test_server_cam_endpoints_and_csp(monkeypatch):
     def forecast(spot, cfg=None, refresh=False, public=False):
         data = fusion.fuse(spot, [spot_source("surfforecast", 3, 5), ocean_source("nws", 6, 14, 300)], tides=[], stored={})
@@ -89,8 +141,18 @@ def test_server_cam_endpoints_and_csp(monkeypatch):
         with urllib.request.urlopen(base + "/v1/forecast/steamer-lane?hours=0", timeout=10) as r:
             csp = r.headers["Content-Security-Policy"]
             assert "default-src 'self'" in csp and "frame-src " in csp and "https://www.youtube-nocookie.com" in csp
+            assert "media-src 'self' blob: https://*.srv.axds.co" in csp and "https://*.srv.axds.co" in csp
             data = json.loads(r.read())
             assert data["cams"][0]["id"] == "usgs-cowells" and data["cams"][0]["snapshot_url"] == "/v1/cam/usgs-cowells.jpg"
+
+        with urllib.request.urlopen(base + "/static/hls.light.min.js", timeout=10) as r:
+            assert r.status == 200 and len(r.read()) > 10000
+
+        cfg = config.load()
+        cfg.webcoos_token = "never-leak-this-token"
+        config.save(cfg)
+        with urllib.request.urlopen(base + "/v1/status", timeout=10) as r:
+            assert b"never-leak-this-token" not in r.read()
 
         with urllib.request.urlopen(base + "/v1/cam/usgs-cowells.jpg", timeout=10) as r:
             assert r.status == 200 and r.headers["Content-Type"] == "image/jpeg"

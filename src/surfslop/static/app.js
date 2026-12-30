@@ -12,7 +12,19 @@ const SRC = {
   'openmeteo-ncep': ['GFS-Wave', '#c98500'], 'openmeteo-ecmwf': ['ECMWF', '#d55181'], 'openmeteo-meteofrance': ['MFWAM', '#008300'],
 };
 const PERIODS = [['morning', '6-10am'], ['midday', '10am-2pm'], ['afternoon', '2-6pm']];
-const state = { spots: null, overview: null, days: Number(localStorage.getItem('days')) || 3, stream: null, again: null, tries: 0 };
+const state = { spots: null, overview: null, days: Number(localStorage.getItem('days')) || 3, stream: null, again: null, tries: 0, stopCam: null };
+let hlsLib = null;
+function loadHls() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  hlsLib = hlsLib || new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/static/hls.light.min.js';
+    s.onload = () => window.Hls ? resolve(window.Hls) : reject(new Error('HLS player unavailable'));
+    s.onerror = () => { hlsLib = null; reject(new Error('failed to load HLS player')); };
+    document.head.append(s);
+  });
+  return hlsLib;
+}
 
 function el(tag, props, ...kids) {
   const node = document.createElement(tag);
@@ -65,6 +77,7 @@ document.addEventListener('click', (e) => {
 window.addEventListener('popstate', route);
 function route() {
   if (state.stream) { state.stream.close(); state.stream = null; }
+  if (state.stopCam) { state.stopCam(); state.stopCam = null; }
   clearTimeout(state.again); state.tries = 0;
   const id = new URLSearchParams(location.search).get('spot');
   window.scrollTo(0, 0);
@@ -171,44 +184,78 @@ function streamAI(box, url, ready, head) {
 /* ---------- live cam ---------- */
 function camSection(list) {
   if (!list || !list.length) return null;
-  let idx = 0, playing = false, tick = 0;
+  let idx = 0, playing = false, tick = 0, hls = null;
   const stage = el('div', { class: 'cam' });
   const bar = el('div', { class: 'cam-bar' });
   const seg = list.length > 1 ? el('div', { class: 'seg', role: 'group', 'aria-label': 'Camera view' }) : null;
   const playSvg = () => svg('svg', { viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' },
     svg('path', { d: 'M8 5v14l11-7z' }));
 
+  function cleanup() {
+    if (hls) { hls.destroy(); hls = null; }
+  }
+  state.stopCam = cleanup;
+
   function renderTabs() {
     if (!seg) return;
     seg.replaceChildren(...list.map((c, i) => el('button', {
       type: 'button', 'aria-pressed': String(i === idx),
-      onclick: () => { if (i === idx && !playing) return; idx = i; playing = false; render(); },
-    }, c.label.split(' · ')[0])));
+      onclick: () => { if (i === idx && !playing) return; cleanup(); idx = i; playing = false; render(); },
+    }, `${c.has_stream ? '▶ ' : ''}${c.label.split(' · ')[0]}`)));
   }
 
   async function startStream(cam) {
+    cleanup();
     playing = true;
+    const stopBtn = () => el('button', { type: 'button', class: 'cam-btn', onclick: () => { cleanup(); playing = false; render(); } },
+      cam.has_snapshot ? 'Back to snapshot' : 'Stop stream');
     bar.replaceChildren(el('span', { class: 'cam-status' }, el('span', { class: 'cam-live' }), `Connecting to ${cam.stream_label || cam.label}…`),
-      el('div', { class: 'cam-actions' },
-        el('button', { type: 'button', class: 'cam-btn', onclick: () => { playing = false; render(); } }, 'Back to snapshot'),
-        el('a', { class: 'cam-btn', href: cam.page, target: '_blank', rel: 'noreferrer' }, 'Open source ↗')));
+      el('div', { class: 'cam-actions' }, stopBtn(),
+        el('a', { class: 'cam-btn', href: cam.stream_page || cam.page, target: '_blank', rel: 'noreferrer' }, 'Open source ↗')));
     stage.replaceChildren(el('p', { class: 'cam-msg' }, 'Loading live stream…'));
     try {
       const info = await get(cam.stream_url);
       if (!playing || list[idx].id !== cam.id) return;
-      if (!info.embed_url) throw new Error('no embeddable stream');
-      const frame = el('iframe', {
-        class: 'cam-frame', src: info.embed_url, title: info.stream_label || cam.label,
-        allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
-        allowfullscreen: '', referrerpolicy: 'strict-origin-when-cross-origin',
-      });
-      stage.replaceChildren(frame);
+      if (info.kind === 'hls' && info.hls_url) {
+        const video = el('video', {
+          class: 'cam-video', controls: '', autoplay: '', muted: '', playsinline: '',
+          poster: cam.has_snapshot ? cam.snapshot_url : null,
+        });
+        video.muted = true;
+        if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = info.hls_url;
+        } else {
+          const Hls = await loadHls();
+          if (!playing || list[idx].id !== cam.id) return;
+          if (!Hls.isSupported()) throw new Error('HLS not supported in this browser');
+          hls = new Hls({ lowLatencyMode: false });
+          hls.loadSource(info.hls_url);
+          hls.attachMedia(video);
+          hls.on(Hls.Events.ERROR, (_, err) => {
+            if (err && err.fatal) {
+              cleanup();
+              stage.replaceChildren(el('p', { class: 'cam-msg' }, 'Live stream interrupted. Try refreshing or opening the source directly.'));
+            }
+          });
+        }
+        stage.replaceChildren(video);
+        video.play().catch(() => {});
+      } else if (info.embed_url) {
+        const frame = el('iframe', {
+          class: 'cam-frame', src: info.embed_url, title: info.stream_label || cam.label,
+          allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+          allowfullscreen: '', referrerpolicy: 'strict-origin-when-cross-origin',
+        });
+        stage.replaceChildren(frame);
+      } else {
+        throw new Error('no playable stream available');
+      }
       bar.replaceChildren(
         el('span', { class: 'cam-status' }, el('span', { class: 'cam-live' }), `Live · ${info.stream_label || cam.label}`),
-        el('div', { class: 'cam-actions' },
-          el('button', { type: 'button', class: 'cam-btn', onclick: () => { playing = false; render(); } }, cam.has_snapshot ? 'Back to snapshot' : 'Stop stream'),
+        el('div', { class: 'cam-actions' }, stopBtn(),
           el('a', { class: 'cam-btn', href: info.page || cam.page, target: '_blank', rel: 'noreferrer' }, 'Open source ↗')));
     } catch (e) {
+      cleanup();
       if (!playing || list[idx].id !== cam.id) return;
       stage.replaceChildren(el('p', { class: 'cam-msg' }, `Couldn't start stream (${e.message}). Try opening the source directly.`));
     }
