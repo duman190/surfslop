@@ -78,9 +78,9 @@ def run(cfg: config.Config, public: bool = False, stop: threading.Event | None =
         if data.get("hours"):
             fusion.save_edition(data)
         done["spots"] += 1
-        if ai.write(ai.spot_stream(data, cfg)):
+        if ai.write(ai.spot_stream(data, cfg, reasoning=cfg.llm_daily_reasoning_effort)):
             done["overviews"] += 1
-    if ai.write(ai.region_stream(fusion.overview(cfg, public=public), cfg)):
+    if ai.write(ai.region_stream(fusion.overview(cfg, public=public), cfg, reasoning=cfg.llm_daily_reasoning_effort)):
         done["overviews"] += 1
     _mark(public)
     log.info("daily edition%s built in %.0f min: %d spots, %d overviews, Surfline for %d",

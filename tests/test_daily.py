@@ -32,8 +32,8 @@ def fakes(monkeypatch):
 
     monkeypatch.setattr(fusion, "forecast", forecast)
     monkeypatch.setattr(fusion, "overview", lambda cfg=None, spots=FEATURED, days=3, public=False: {"public": public})
-    monkeypatch.setattr(ai, "spot_stream", lambda data, cfg: calls["overviews"].append(("spot", data["public"])) or iter(["words"]))
-    monkeypatch.setattr(ai, "region_stream", lambda data, cfg: calls["overviews"].append(("region", data["public"])) or iter(["words"]))
+    monkeypatch.setattr(ai, "spot_stream", lambda data, cfg, reasoning=None: calls["overviews"].append(("spot", data["public"], reasoning)) or iter(["words"]))
+    monkeypatch.setattr(ai, "region_stream", lambda data, cfg, reasoning=None: calls["overviews"].append(("region", data["public"], reasoning)) or iter(["words"]))
     return calls
 
 
@@ -45,7 +45,7 @@ def test_the_edition_reads_surfline_fuses_and_writes_every_overview(monkeypatch)
     done = daily.run(cfg)
     assert calls["surfline"] == [(s.id, True) for s in FEATURED]                      # today's copy, for the seven
     assert calls["forecast"] == [(s.id, True, False) for s in FEATURED]
-    assert calls["overviews"] == [("spot", False)] * 7 + [("region", False)]
+    assert calls["overviews"] == [("spot", False, "xhigh")] * 7 + [("region", False, "xhigh")]
     assert done["spots"] == 7 and done["overviews"] == 8
     assert not daily.due(cfg) and daily.due(cfg, now=daily.built() + 25 * 3600)       # done for today, due tomorrow
     saved = sorted(p.name for p in config.cache_dir("edition").iterdir())               # each spot's hourly forecast is kept
@@ -59,7 +59,7 @@ def test_the_public_edition_never_touches_surfline(monkeypatch):
     cfg.disabled = []
     daily.run(cfg, public=True)
     assert calls["surfline"] == [] and calls["forecast"] == [(s.id, True, True) for s in FEATURED]
-    assert calls["overviews"] == [("spot", True)] * 7 + [("region", True)]
+    assert calls["overviews"] == [("spot", True, "xhigh")] * 7 + [("region", True, "xhigh")]
     assert not daily.due(cfg, public=True) and daily.due(cfg)
     assert sorted(p.name for p in config.cache_dir("edition").iterdir()) == sorted(f"pub-{s.id}.json" for s in FEATURED)
 

@@ -65,7 +65,7 @@ def test_switching_llm_url_rewrites_cached_overview(monkeypatch):
 
     # Switching to port 8000 invalidates the cached 8001 overview and rewrites with Muse Glimmer 1.5.
     cfg_8000 = config.Config(llm_url="http://mini:8000")
-    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8000", "xhigh") is None
+    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8000", "low") is None
     second = "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_8000, "nws|0"))
     assert second == "**Bottom line:** from meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K."
     assert calls == [
@@ -74,14 +74,14 @@ def test_switching_llm_url_rewrites_cached_overview(monkeypatch):
     ]
     saved = json.loads(ai._cache_path("steamer-lane").read_text(encoding="utf-8"))
     assert saved["model"] == "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K" and saved["url"] == "http://mini:8000"
-    assert saved["reasoning_effort"] == "xhigh"
+    assert saved["reasoning_effort"] == "low"
     # Turning AI off still serves today's already-written overview; uncached spots report Unavailable.
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", config.Config(llm_url=""), "nws|0")) == second
     with pytest.raises(ai.Unavailable):
         list(ai.stream("ocean-beach", ai.SPOT_SYSTEM, "data", config.Config(llm_url=""), "nws|0"))
 
 
-def test_reasoning_effort_sent_in_payload_and_invalidates_cache(monkeypatch):
+def test_reasoning_effort_online_low_and_nightly_xhigh_cache_behavior(monkeypatch):
     seen = []
 
     def fake_urlopen(req, timeout=None):
@@ -97,18 +97,24 @@ def test_reasoning_effort_sent_in_payload_and_invalidates_cache(monkeypatch):
 
     monkeypatch.setattr(ai.urllib.request, "urlopen", fake_urlopen)
     cfg = config.load()
-    assert cfg.llm_reasoning_effort == "xhigh" and cfg.llm_max_tokens == 4096
+    assert cfg.llm_reasoning_effort == "low" and cfg.llm_daily_reasoning_effort == "xhigh" and cfg.llm_max_tokens == 16384
     cfg.llm_url = "http://mini:8000"
+    # Online request defaults to low.
+    assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg, "nws|0")) == "effort=low"
+    # Nightly prefill at xhigh upgrades an earlier online low overview.
+    assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg, "nws|0", reasoning=cfg.llm_daily_reasoning_effort)) == "effort=xhigh"
+    # Subsequent online (low) requests reuse the cached nightly xhigh overview without calling the model.
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg, "nws|0")) == "effort=xhigh"
-    # Changing reasoning effort invalidates the cache and sends the new value (or omits when empty).
-    cfg_low = config.Config(llm_url="http://mini:8000", llm_reasoning_effort="low")
-    assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_low, "nws|0")) == "effort=low"
+    assert ai.cached("steamer-lane", ai.SPOT_SYSTEM, "nws|0", config.edition_start(), "http://mini:8000", "low")["text"] == "effort=xhigh"
+    # Explicitly omitting reasoning_effort ("") bypasses the reasoning cache and omits the field.
     cfg_empty = config.Config(llm_url="http://mini:8000", llm_reasoning_effort="")
     assert "".join(ai.stream("steamer-lane", ai.SPOT_SYSTEM, "data", cfg_empty, "nws|0")) == "effort=None"
-    assert seen == [("xhigh", 4096), ("low", 4096), (None, 4096)]
+    assert seen == [("low", 16384), ("xhigh", 16384), (None, 16384)]
 
     monkeypatch.setenv("SURFSLOP_LLM_REASONING_EFFORT", "medium")
-    assert config.load().llm_reasoning_effort == "medium"
+    monkeypatch.setenv("SURFSLOP_LLM_DAILY_REASONING_EFFORT", "high")
+    loaded = config.load()
+    assert loaded.llm_reasoning_effort == "medium" and loaded.llm_daily_reasoning_effort == "high"
 
 
 def test_different_spots_stream_concurrently_and_same_spot_deduplicates(monkeypatch):

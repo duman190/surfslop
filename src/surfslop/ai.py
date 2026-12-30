@@ -4,11 +4,12 @@ The model gets the fused numbers and every source's own numbers as a terse block
 writes three short paragraphs. Up to four overviews stream at once (Muse Glimmer 1.5 on Splash
 serves four short requests concurrently); concurrent requests for the same overview wait on the
 first and read its cached copy. An overview is written once per edition (config.edition_start: each
-morning at 4) and kept for the day; it is written again only if the set of sources behind it,
-the configured model endpoint, or the reasoning level changes. The daily edition (daily.py) writes
-the home page's spots ahead of time. Public overviews (`--public`) are written from the open sources
-under their own names, so a private overview can never be served to the public.
-With no model reachable the page simply has no overview.
+morning at 4) and kept for the day; it is written again only if the set of sources behind it or
+the configured model endpoint changes, or if a higher reasoning level is requested (the 4 AM daily
+edition prefills at `xhigh`, and online views at `low` reuse that cached overview). The daily
+edition (daily.py) writes the home page's spots ahead of time. Public overviews (`--public`) are
+written from the open sources under their own names, so a private overview can never be served to
+the public. With no model reachable the page simply has no overview.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ Write exactly two short paragraphs, each starting with its bold label:
 Rules: use only the data given; feet for wave size; waves over 4 ft are not for beginners and over 10 ft are for experts only, whatever the spot; no preamble, no lists, no closing line; under 110 words in total."""
 
 MAX_CONCURRENT = 4  # Muse Glimmer 1.5 on Splash serves up to 4 short requests at once
+EFFORT_RANK = {"": 0, "none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5}
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 _locks: dict = {}
 _guard = threading.Lock()
@@ -67,18 +69,36 @@ def _cache_path(name: str):
     return config.cache_dir("ai") / f"{name}.json"
 
 
+def _effort_satisfies(have: str, want: str) -> bool:
+    """True when a cached overview written at `have` satisfies a request asking for `want`.
+
+    A nightly `xhigh` overview satisfies an online `low` request so live views reuse the 4 AM
+    edition instead of downgrading it, while a nightly `xhigh` pass still upgrades an earlier
+    online `low` overview.
+    """
+    have, want = have.strip(), want.strip()
+    if have == want:
+        return True
+    if not want:
+        return False
+    if have in EFFORT_RANK and want in EFFORT_RANK:
+        return EFFORT_RANK[have] >= EFFORT_RANK[want]
+    return False
+
+
 def cached(name: str, system: str, shape: str = "", since: float = 0.0, url: str = "",
            reasoning: str = "") -> dict | None:
     """The stored overview, if it was written to the same instructions, from the same sources
-    (`shape`), in the current edition (`since`), by the same model endpoint and reasoning effort."""
+    (`shape`), in the current edition (`since`), by the same model endpoint and at least the
+    requested reasoning effort."""
     try:
         entry = json.loads(_cache_path(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if entry.get("system") != _digest(system) or entry.get("shape", "") != shape:
         return None  # the instructions or the sources changed: write a new one
-    if url and (entry.get("url") != url or entry.get("reasoning_effort", "") != reasoning):
-        return None  # switched to a different model/port or reasoning level: write a new one
+    if url and (entry.get("url") != url or not _effort_satisfies(entry.get("reasoning_effort", ""), reasoning)):
+        return None  # switched to a different model/port or asked for stronger reasoning: write a new one
     if entry.get("generated", 0) < since:
         return None  # yesterday's
     return entry
@@ -88,12 +108,13 @@ def _digest(words: str) -> str:
     return hashlib.sha1(words.encode()).hexdigest()
 
 
-def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = ""):
+def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = "",
+           reasoning: str | None = None):
     """Yields the overview piece by piece, then stores it. Raises Unavailable before the first piece."""
     since = config.edition_start(cfg.daily_at)
     base = cfg.llm_url.rstrip("/")
-    reasoning = cfg.llm_reasoning_effort.strip()
-    hit = cached(name, system, shape, since, base, reasoning)
+    effort = (cfg.llm_reasoning_effort if reasoning is None else reasoning).strip()
+    hit = cached(name, system, shape, since, base, effort)
     if hit:
         yield hit["text"]
         return
@@ -104,13 +125,13 @@ def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = 
         "model": model, "stream": True, "temperature": 0.3, "max_tokens": cfg.llm_max_tokens,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": block}],
     }
-    if reasoning:
-        payload["reasoning_effort"] = reasoning
+    if effort:
+        payload["reasoning_effort"] = effort
     body = json.dumps(payload).encode()
     request = urllib.request.Request(f"{base}/v1/chat/completions", data=body, headers={
         "Content-Type": "application/json", "User-Agent": net.USER_AGENT})
     with _name_lock(name):
-        hit = cached(name, system, shape, since, base, reasoning)  # someone else may have written it while we waited
+        hit = cached(name, system, shape, since, base, effort)  # someone else may have written it while we waited
         if hit:
             yield hit["text"]
             return
@@ -137,7 +158,7 @@ def stream(name: str, system: str, block: str, cfg: config.Config, shape: str = 
         if written:
             config.write_private(_cache_path(name), json.dumps({
                 "system": _digest(system), "shape": shape, "text": written, "model": model,
-                "url": base, "reasoning_effort": reasoning, "generated": int(time.time()),
+                "url": base, "reasoning_effort": effort, "generated": int(time.time()),
                 "seconds": round(time.time() - started, 1)}))
 
 
@@ -150,24 +171,26 @@ def _name(data: dict, name: str) -> str:
     return ("pub-" if data.get("public") else "") + name
 
 
-def spot_stream(data: dict, cfg: config.Config):
-    return stream(_name(data, data["spot"]["id"]), SPOT_SYSTEM, text.ai_block(data), cfg, _shape(data))
+def spot_stream(data: dict, cfg: config.Config, reasoning: str | None = None):
+    return stream(_name(data, data["spot"]["id"]), SPOT_SYSTEM, text.ai_block(data), cfg, _shape(data), reasoning)
 
 
-def region_stream(overview: dict, cfg: config.Config):
-    return stream(_name(overview, "_region"), REGION_SYSTEM, text.region_block(overview), cfg, _shape(overview))
+def region_stream(overview: dict, cfg: config.Config, reasoning: str | None = None):
+    return stream(_name(overview, "_region"), REGION_SYSTEM, text.region_block(overview), cfg, _shape(overview), reasoning)
 
 
-def spot_cached(data: dict, cfg: config.Config | None = None) -> dict | None:
+def spot_cached(data: dict, cfg: config.Config | None = None, reasoning: str | None = None) -> dict | None:
     cfg = cfg or config.load()
+    effort = (cfg.llm_reasoning_effort if reasoning is None else reasoning).strip()
     return cached(_name(data, data["spot"]["id"]), SPOT_SYSTEM, _shape(data),
-                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"), cfg.llm_reasoning_effort.strip())
+                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"), effort)
 
 
-def region_cached(overview: dict, cfg: config.Config | None = None) -> dict | None:
+def region_cached(overview: dict, cfg: config.Config | None = None, reasoning: str | None = None) -> dict | None:
     cfg = cfg or config.load()
+    effort = (cfg.llm_reasoning_effort if reasoning is None else reasoning).strip()
     return cached(_name(overview, "_region"), REGION_SYSTEM, _shape(overview),
-                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"), cfg.llm_reasoning_effort.strip())
+                  config.edition_start(cfg.daily_at), cfg.llm_url.rstrip("/"), effort)
 
 
 def write(generator) -> str | None:
