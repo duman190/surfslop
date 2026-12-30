@@ -168,6 +168,103 @@ function streamAI(box, url, ready, head) {
   es.onerror = () => { es.close(); if (!words) box.replaceChildren(el('p', { class: 'muted' }, 'No written overview right now.')); else writeAI(box, words, head, false); };
 }
 
+/* ---------- live cam ---------- */
+function camSection(list) {
+  if (!list || !list.length) return null;
+  let idx = 0, playing = false, tick = 0;
+  const stage = el('div', { class: 'cam' });
+  const bar = el('div', { class: 'cam-bar' });
+  const seg = list.length > 1 ? el('div', { class: 'seg', role: 'group', 'aria-label': 'Camera view' }) : null;
+  const playSvg = () => svg('svg', { viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' },
+    svg('path', { d: 'M8 5v14l11-7z' }));
+
+  function renderTabs() {
+    if (!seg) return;
+    seg.replaceChildren(...list.map((c, i) => el('button', {
+      type: 'button', 'aria-pressed': String(i === idx),
+      onclick: () => { if (i === idx && !playing) return; idx = i; playing = false; render(); },
+    }, c.label.split(' · ')[0])));
+  }
+
+  async function startStream(cam) {
+    playing = true;
+    bar.replaceChildren(el('span', { class: 'cam-status' }, el('span', { class: 'cam-live' }), `Connecting to ${cam.stream_label || cam.label}…`),
+      el('div', { class: 'cam-actions' },
+        el('button', { type: 'button', class: 'cam-btn', onclick: () => { playing = false; render(); } }, 'Back to snapshot'),
+        el('a', { class: 'cam-btn', href: cam.page, target: '_blank', rel: 'noreferrer' }, 'Open source ↗')));
+    stage.replaceChildren(el('p', { class: 'cam-msg' }, 'Loading live stream…'));
+    try {
+      const info = await get(cam.stream_url);
+      if (!playing || list[idx].id !== cam.id) return;
+      if (!info.embed_url) throw new Error('no embeddable stream');
+      const frame = el('iframe', {
+        class: 'cam-frame', src: info.embed_url, title: info.stream_label || cam.label,
+        allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+        allowfullscreen: '', referrerpolicy: 'strict-origin-when-cross-origin',
+      });
+      stage.replaceChildren(frame);
+      bar.replaceChildren(
+        el('span', { class: 'cam-status' }, el('span', { class: 'cam-live' }), `Live · ${info.stream_label || cam.label}`),
+        el('div', { class: 'cam-actions' },
+          el('button', { type: 'button', class: 'cam-btn', onclick: () => { playing = false; render(); } }, cam.has_snapshot ? 'Back to snapshot' : 'Stop stream'),
+          el('a', { class: 'cam-btn', href: info.page || cam.page, target: '_blank', rel: 'noreferrer' }, 'Open source ↗')));
+    } catch (e) {
+      if (!playing || list[idx].id !== cam.id) return;
+      stage.replaceChildren(el('p', { class: 'cam-msg' }, `Couldn't start stream (${e.message}). Try opening the source directly.`));
+    }
+  }
+
+  function render() {
+    renderTabs();
+    const cam = list[idx];
+    bar.replaceChildren();
+    const tagText = cam.note && !cam.label.toLowerCase().includes(cam.note.toLowerCase()) ? `${cam.label} · ${cam.note}` : cam.label;
+    if (!cam.has_snapshot && !cam.has_stream) {
+      stage.className = 'card cam-link-card';
+      stage.replaceChildren(
+        el('div', { class: 'cam-link-info' },
+          el('span', { class: 'cam-link-title' }, el('span', { class: 'cam-live' }), tagText),
+          el('span', { class: 'muted small' }, cam.credit)),
+        el('a', { class: 'cam-btn cam-btn-accent', href: cam.stream_page || cam.page, target: '_blank', rel: 'noreferrer' },
+          `▶ Watch live · ${cam.stream_label || cam.label} ↗`));
+      return;
+    }
+    stage.className = 'cam';
+    const img = cam.has_snapshot ? el('img', {
+      class: 'cam-img', alt: cam.label,
+      src: `${cam.snapshot_url}${tick ? `?refresh=1&t=${tick}` : ''}`,
+      onerror: (e) => { e.target.hidden = true; },
+    }) : null;
+    const playLabel = cam.stream_label && cam.stream_label !== cam.label ? `Watch live · ${cam.stream_label}` : 'Watch live stream';
+    const center = cam.has_stream ? el('button', {
+      type: 'button', class: 'cam-center', 'aria-label': playLabel,
+      onclick: () => startStream(cam),
+    }, el('span', { class: 'cam-play' }, playSvg()), el('span', { class: 'cam-cta' }, playLabel)) : null;
+    const actions = el('div', { class: 'cam-actions' },
+      cam.has_snapshot ? el('button', {
+        type: 'button', class: 'cam-btn', title: 'Refresh snapshot',
+        onclick: (e) => { e.stopPropagation(); tick = Date.now(); render(); },
+      }, '↻ Refresh') : null,
+      !cam.has_stream && cam.stream_page ? el('a', {
+        class: 'cam-btn', href: cam.stream_page, target: '_blank', rel: 'noreferrer',
+        onclick: (e) => e.stopPropagation(),
+      }, `▶ ${cam.stream_label || 'Live stream'} ↗`) : null,
+      el('a', { class: 'cam-btn', href: cam.page, target: '_blank', rel: 'noreferrer', onclick: (e) => e.stopPropagation() }, 'Source ↗'));
+    stage.replaceChildren(...[
+      img,
+      el('div', { class: 'cam-scrim' }),
+      el('div', { class: 'cam-tag' }, el('span', { class: 'cam-pill' }, el('span', { class: 'cam-live' }), tagText)),
+      center,
+      el('div', { class: 'cam-foot' }, el('span', { class: 'cam-credit' }, cam.credit), actions),
+    ].filter(Boolean));
+  }
+
+  render();
+  return el('div', { class: 'cam-wrap' },
+    seg ? el('div', { class: 'bar cam-head' }, el('h2', {}, 'Live cam'), seg) : el('h2', {}, 'Live cam'),
+    stage, bar);
+}
+
 /* ---------- spot page ---------- */
 const unit = (b) => [Math.sin(b * Math.PI / 180), -Math.cos(b * Math.PI / 180)];
 function arrow(tail, tip, color, w) {
@@ -426,6 +523,7 @@ async function spotPage(id) {
       el('div', { class: 'stat' }, el('div', { class: 'k' }, 'Tide'), el('div', { class: 'v' }, n && n.tide != null ? `${n.tide} ft` : '–'), el('div', { class: 'x' }, d.tide_station)),
       buoys.slice(0, 1).map(b => el('div', { class: 'stat' }, el('div', { class: 'k' }, 'Buoy, measured'), el('div', { class: 'v' }, `${b.height_ft} ft @ ${b.period_s} s`),
         el('div', { class: 'x' }, el('a', { href: b.url, rel: 'noreferrer', target: '_blank' }, b.name), ` · ${ago(b.t)}${b.water_f ? ` · water ${b.water_f}°F` : ''}`)))),
+    camSection(d.cams),
     el('h2', {}, 'The spot and the swell'), sat,
     el('div', { class: 'scrub' }, range, out, el('button', { onclick: () => setHour(nowI) }, 'Now')),
     el('h2', {}, 'The week'), el('div', { class: 'scroll' }, dayStrip), legend(), el('div', { class: 'card' }, detail),

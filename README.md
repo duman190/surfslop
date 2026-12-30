@@ -17,9 +17,10 @@ spot, and serves the result from your Mac: a web page for you, a small HTTP API 
   (Steamer Lane, Pleasure Point, Four Mile, Waddell Creek, Half Moon Bay, Pacifica, Ocean
   Beach): wave height per day and three pills for the morning, midday and afternoon surface.
   Below: a written "where to go" and all 38 spots.
-- **Spot page:** what it is doing now (with the nearest buoy's measurement), a satellite
-  picture with the swell and wind drawn on it for any hour of the week, the week day by day,
-  an hourly chart of the fused forecast against every source, a written overview, and each
+- **Spot page:** what it is doing now (with the nearest buoy's measurement), a live coastal
+  webcam snapshot (with an integrated live stream on click where a free public stream exists), a
+  satellite picture with the swell and wind drawn on it for any hour of the week, the week day by
+  day, an hourly chart of the fused forecast against every source, a written overview, and each
   source's own numbers side by side.
 - **For agents:** the same data as JSON or Markdown, the satellite picture with the arrows
   burned in, and the home page preview as a PNG ready to post.
@@ -238,7 +239,7 @@ of it can be deleted; it is rebuilt on the next request. The log of the launchd 
 | `src/surfslop/ai.py`, `text.py` | the written overview; Markdown for agents |
 | `src/surfslop/daily.py` | the 4 AM edition |
 | `src/surfslop/stats.py` | the public portal's stats and their tailnet-only page |
-| `src/surfslop/satellite.py`, `card.py` | the pictures |
+| `src/surfslop/satellite.py`, `cams.py`, `card.py` | the pictures and live coastal webcams |
 | `src/surfslop/server.py`, `netguard.py`, `cli.py` | the portal, who may call, the commands |
 | `src/surfslop/static/` | the web page |
 

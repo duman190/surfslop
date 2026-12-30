@@ -9,6 +9,8 @@
     GET /v1/forecast/{spot}/ai         the written overview, streamed (server-sent events)
     GET /v1/overview/ai                the regional overview, streamed
     GET /v1/satellite/{spot}.jpg[?arrows=1&t=EPOCH]
+    GET /v1/cam/{cam}.jpg              live coastal webcam snapshot (JPEG)
+    GET /v1/cam/{cam}/stream           embeddable live stream URL for a coastal webcam
     GET /v1/card.png[?days=3]          the featured spots as a picture
 
 Everything is GET; nothing here changes anything. A request that carries a body is refused and
@@ -43,7 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, ai, card, config, daily, fusion, net, netguard, satellite, spots, surf, text
+from . import __version__, ai, cams, card, config, daily, fusion, net, netguard, satellite, spots, surf, text
 from . import stats as statistics
 from .sources import surfline
 
@@ -60,7 +62,8 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-                               "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                               "connect-src 'self'; frame-src " + " ".join(cams.FRAME_ORIGINS) + "; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 }
 MAX_IN_FLIGHT = 64  # requests being answered at once; past that, 503
 
@@ -76,6 +79,8 @@ knows you by your Tailscale address.
 - `GET /v1/spots?q=name` spot ids. Names and nicknames work in place of an id ("OB", "linda mar").
 - `GET /v1/satellite/{spot}.jpg?arrows=1` satellite picture with the swell and wind drawn on it
   (`t=EPOCH` for another hour).
+- `GET /v1/cam/{cam}.jpg` live coastal webcam snapshot (cam ids are in a forecast's `cams[]`).
+- `GET /v1/cam/{cam}/stream` embeddable live stream URL for a webcam.
 - `GET /v1/card.png?days=3` the overview as a picture, ready to post.
 - `GET /v1/status` which sources are up.
 
@@ -333,7 +338,8 @@ class Handler(BaseHTTPRequestHandler):
         md = q.get("format", [""])[0] == "md"
         want_ai = q.get("ai", ["0"])[0] == "1" and not public  # a visitor can't make the model write on demand
         arrows = q.get("arrows", ["0"])[0] == "1"
-        picture = path == "/v1/card.png" or (parts[:2] == ["v1", "satellite"] and arrows)
+        picture = (path == "/v1/card.png" or (parts[:2] == ["v1", "satellite"] and arrows)
+                   or (len(parts) == 3 and parts[:2] == ["v1", "cam"] and parts[2].endswith(".jpg")))
         if public and not portal.limiter.allow(self.visitor, Limiter.PICTURE_COST if picture else 1):
             return self.error(429, "slow_down", "too many requests; wait a little", {"Retry-After": "5"})
 
@@ -386,7 +392,8 @@ class Handler(BaseHTTPRequestHandler):
             written = ai.write(ai.spot_stream(data, cfg)) if want_ai else stored.get("text")
             if md:
                 return self.markdown(text.forecast_md(data, written))
-            out = {**data, "overview": written, "overview_written": stored.get("generated") if written else None}
+            out = {**data, "cams": cams.for_spot(spot), "overview": written,
+                   "overview_written": stored.get("generated") if written else None}
             out.pop("writeups", None)  # the sources' own words stay on the Mac; the overview is ours
             if q.get("hours", ["1"])[0] == "0":
                 out.pop("hours"), out.pop("source_hours")
@@ -407,6 +414,23 @@ class Handler(BaseHTTPRequestHandler):
             body = portal.remember(("sat", spot.id, hour["t"], public), 600,
                                    lambda: satellite.annotated(spot, hour["swells"], hour.get("wind"), caption))
             return self.reply(200, body, "image/jpeg")
+        if len(parts) == 3 and parts[:2] == ["v1", "cam"] and parts[2].endswith(".jpg"):
+            cam_id = parts[2][:-4]
+            if cam_id not in cams.CAMERAS:
+                return self.error(404, "unknown_cam", "no such webcam")
+            self.kind = "image"
+            refresh = q.get("refresh", ["0"])[0] == "1" and not public
+            if refresh:
+                body, fetched = cams.snapshot(cam_id, refresh=True)
+            else:
+                body, fetched = portal.remember(("cam", cam_id), 60, lambda: cams.snapshot(cam_id))
+            return self.reply(200, body, "image/jpeg", cache="no-store" if refresh else "max-age=180",
+                              extra={"X-Cam-Fetched": str(int(fetched))})
+        if len(parts) == 4 and parts[:2] == ["v1", "cam"] and parts[3] == "stream":
+            cam_id = parts[2]
+            if cam_id not in cams.CAMERAS:
+                return self.error(404, "unknown_cam", "no such webcam")
+            return self.json(cams.stream_info(cam_id))
         return self.error(404, "not_found", "no such page; see /llms.txt")
 
     def overview_stream(self, stored: dict | None, make) -> None:
